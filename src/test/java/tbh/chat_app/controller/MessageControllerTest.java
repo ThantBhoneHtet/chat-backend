@@ -16,6 +16,7 @@ import java.util.Map;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.test.util.ReflectionTestUtils;
@@ -36,6 +37,7 @@ class MessageControllerTest {
     private SimpMessagingTemplate messagingTemplate;
     private Chat chat;
     private UserPrincipal reader;
+    private UsernamePasswordAuthenticationToken authenticatedReader;
 
     @BeforeEach
     void setUp() {
@@ -53,6 +55,8 @@ class MessageControllerTest {
         chat.setUnreadCounts(new HashMap<>(Map.of("reader-1", 2)));
         when(chatService.getChat("chat-1")).thenReturn(Mono.just(chat));
         reader = new UserPrincipal("reader-1", "reader@example.com", "", List.of());
+        authenticatedReader = new UsernamePasswordAuthenticationToken(
+                reader, null, reader.getAuthorities());
     }
 
     @Test
@@ -63,7 +67,7 @@ class MessageControllerTest {
         controller.markMessagesAsRead(
                 "chat-1",
                 new MessageReadReceiptRequest(List.of("message-1", "message-1")),
-                reader);
+                authenticatedReader);
 
         assertEquals(List.of("reader-1"), message.getReadBy());
         assertEquals(1, chat.getUnreadCounts().get("reader-1"));
@@ -90,7 +94,7 @@ class MessageControllerTest {
         controller.markMessagesAsRead(
                 "chat-1",
                 new MessageReadReceiptRequest(List.of("foreign-message", "own-message")),
-                reader);
+                authenticatedReader);
 
         verify(messageService, never()).saveMessage(org.mockito.ArgumentMatchers.any());
         verifyNoInteractions(messagingTemplate);
@@ -99,13 +103,15 @@ class MessageControllerTest {
     @Test
     void rejectsReadersWhoAreNotChatParticipants() {
         UserPrincipal outsider = new UserPrincipal("outsider", "outside@example.com", "", List.of());
+        var authenticatedOutsider = new UsernamePasswordAuthenticationToken(
+                outsider, null, outsider.getAuthorities());
 
         assertThrows(
                 AccessDeniedException.class,
                 () -> controller.markMessagesAsRead(
                         "chat-1",
                         new MessageReadReceiptRequest(List.of("message-1")),
-                        outsider));
+                        authenticatedOutsider));
 
         verify(messageService, never()).findById("message-1");
         verifyNoInteractions(messagingTemplate);

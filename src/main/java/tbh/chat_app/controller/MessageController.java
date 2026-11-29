@@ -1,6 +1,7 @@
 package tbh.chat_app.controller;
 
 import java.io.IOException;
+import java.security.Principal;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
@@ -15,6 +16,7 @@ import org.springframework.messaging.handler.annotation.MessageMapping;
 import org.springframework.messaging.handler.annotation.Payload;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
 import org.springframework.security.access.AccessDeniedException;
+import org.springframework.security.core.Authentication;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
@@ -59,8 +61,9 @@ public class MessageController {
     public void markMessagesAsRead(
             @DestinationVariable String chatId,
             @Payload MessageReadReceiptRequest request,
-            @AuthenticationPrincipal UserPrincipal principal) {
-        if (principal == null) {
+            Principal connectedPrincipal) {
+        if (!(connectedPrincipal instanceof Authentication authentication)
+                || !(authentication.getPrincipal() instanceof UserPrincipal principal)) {
             throw new AccessDeniedException("An authenticated user is required");
         }
         if (request == null || request.messageIds() == null
