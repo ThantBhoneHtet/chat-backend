@@ -1,9 +1,12 @@
 package tbh.chat_app.controller;
 
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.ResponseEntity;
@@ -11,6 +14,7 @@ import org.springframework.messaging.handler.annotation.DestinationVariable;
 import org.springframework.messaging.handler.annotation.MessageMapping;
 import org.springframework.messaging.handler.annotation.Payload;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
@@ -18,6 +22,7 @@ import org.springframework.web.multipart.MultipartFile;
 import com.google.cloud.Timestamp;
 
 import tbh.chat_app.dto.message.MessageEditDto;
+import tbh.chat_app.dto.message.MessageReadReceiptRequest;
 import tbh.chat_app.dto.message.MessageRequest;
 import tbh.chat_app.dto.message.VoiceMessageDto;
 import tbh.chat_app.config.jwt.UserPrincipal;
@@ -33,6 +38,8 @@ import tbh.chat_app.service.UserService;
 @RequestMapping("/api/messages")
 public class MessageController {
 
+    private static final int MAX_READ_RECEIPT_MESSAGE_IDS = 100;
+
     @Autowired
     private SimpMessagingTemplate messagingTemplate;
 
@@ -47,6 +54,81 @@ public class MessageController {
 
     @Autowired
     private S3Service s3Service;
+
+    @MessageMapping("/chat/{chatId}/read")
+    public void markMessagesAsRead(
+            @DestinationVariable String chatId,
+            @Payload MessageReadReceiptRequest request,
+            @AuthenticationPrincipal UserPrincipal principal) {
+        if (principal == null) {
+            throw new AccessDeniedException("An authenticated user is required");
+        }
+        if (request == null || request.messageIds() == null
+                || request.messageIds().size() > MAX_READ_RECEIPT_MESSAGE_IDS) {
+            throw new IllegalArgumentException("Invalid message read receipt");
+        }
+
+        Chat chat = chatService.getChat(chatId).block();
+        if (chat == null) {
+            throw new IllegalArgumentException("Chat not found");
+        }
+        String readerId = principal.getId();
+        if (chat.getParticipants() == null || !chat.getParticipants().contains(readerId)) {
+            throw new AccessDeniedException("User is not a participant in this chat");
+        }
+
+        Set<String> requestedIds = new LinkedHashSet<>(request.messageIds());
+        List<String> acceptedIds = new ArrayList<>();
+        int newlyReadCount = 0;
+        for (String messageId : requestedIds) {
+            if (messageId == null || messageId.isBlank()) {
+                continue;
+            }
+            Message message = messageService.findById(messageId);
+            if (message == null || !chatId.equals(message.getChatId())
+                    || readerId.equals(message.getSenderId())) {
+                continue;
+            }
+
+            List<String> readBy = message.getReadBy() == null
+                    ? new ArrayList<>()
+                    : new ArrayList<>(message.getReadBy());
+            if (!readBy.contains(readerId)) {
+                readBy.add(readerId);
+                message.setReadBy(readBy);
+                messageService.saveMessage(message);
+                newlyReadCount++;
+            }
+            acceptedIds.add(messageId);
+        }
+
+        if (acceptedIds.isEmpty()) {
+            return;
+        }
+        if (newlyReadCount > 0) {
+            Map<String, Integer> unreadCounts = chat.getUnreadCounts();
+            if (unreadCounts == null) {
+                unreadCounts = new HashMap<>();
+                chat.setUnreadCounts(unreadCounts);
+            }
+            Integer unreadCount = unreadCounts.get(readerId);
+            if (unreadCount != null) {
+                unreadCounts.put(readerId, Math.max(0, unreadCount - newlyReadCount));
+                chatService.updateChat(chat);
+            }
+        }
+
+        Map<String, Object> payload = new HashMap<>();
+        payload.put("type", "MESSAGE_READ");
+        payload.put("chatId", chatId);
+        payload.put("readerId", readerId);
+        payload.put("messageIds", acceptedIds);
+
+        messagingTemplate.convertAndSend(
+            "/topic/chat/" + chatId,
+            payload
+        );
+    }
 
     @PostMapping ("change/{chatId}/{newId}")
     public List<Message> changeChat(@PathVariable String chatId, @PathVariable String newId) {
